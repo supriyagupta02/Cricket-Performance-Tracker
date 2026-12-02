@@ -259,12 +259,14 @@ def edit_player_dialog(player_id):
             update_clicked = st.form_submit_button(
                 "Update Player",
                 type="primary",
-                use_container_width=True,
+                width= "stretch"
+
+                
             )
         with cancel_col:
             cancel_clicked = st.form_submit_button(
                 "Cancel",
-                use_container_width=True,
+                width= "stretch"
             )
 
     if cancel_clicked:

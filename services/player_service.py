@@ -1,26 +1,25 @@
 from database.db_connection import get_connection
 
-def player_exists(player_name, dateofbirth):
-    conn = get_connection()
+def player_exists(player_name, dob):
+    connection = get_connection()
 
     try:
-         with conn.cursor() as cursor:
+        cursor = connection.cursor()
 
-            cursor.execute("""
-            SELECT 1
-            FROM public.players
-            WHERE LOWER(TRIM(player_name)) = LOWER(TRIM(?))
-            AND dateofbirth::DATE = %s::DATE
-            LIMIT 1
-        """, (
-            player_name.strip(),
-            dateofbirth
-        ))
+        cursor.execute("""
+            SELECT COUNT(*) AS count
+            FROM players
+            WHERE LOWER(player_name) = LOWER(%s)
+              AND dateofbirth = %s
+              AND COALESCE(isactive, TRUE) = TRUE
+        """, (player_name, dob))
 
-            return cursor.fetchone() is not None
+        result = cursor.fetchone()
+        return result["count"] > 0
 
     finally:
-        conn.close()
+        cursor.close()
+        connection.close()
 
 
 
@@ -96,7 +95,7 @@ def get_all_players():
             cursor.execute("""
                 SELECT *
                 FROM public.players
-                WHERE COALESCE(is_active, 1) = 1
+                WHERE COALESCE(isactive, TRUE) = TRUE
                 ORDER BY player_id DESC
             """)
 
@@ -122,7 +121,7 @@ def get_player_by_id(player_id):
                 SELECT *
                 FROM public.players
                 WHERE player_id = %s
-                  AND COALESCE(is_active, 1) = 1
+                  AND COALESCE(isactive, TRUE) = TRUE
             """, (player_id,))
 
             player = cursor.fetchone()
@@ -166,7 +165,7 @@ def update_player(
                     bowling_arm = %s,
                     notes = %s
                 WHERE player_id = %s
-                  AND COALESCE(is_active, 1) = 1
+                  AND COALESCE(isactive, TRUE) = TRUE
             """, (
                 player_name.strip(),
                 dateofbirth,
@@ -197,7 +196,7 @@ def update_player(
 
 def delete_player(player_id):
     """
-    Soft-delete a player by marking is_active = 0.
+    Soft-delete a player by marking isactive = 0.
     The row remains in the database for historical performance records.
     """
 
@@ -208,9 +207,9 @@ def delete_player(player_id):
 
             cursor.execute("""
                 UPDATE public.players
-                SET is_active = 0
+                SET isactive = FALSE
                 WHERE player_id = %s
-                  AND COALESCE(is_active, 1) = 1
+                  AND COALESCE(isactive, TRUE) = TRUE
             """, (player_id,))
 
             if cursor.rowcount == 0:
@@ -243,7 +242,7 @@ def search_player(player_name):
                 SELECT *
                 FROM public.players
                 WHERE player_name ILIKE %s
-                  AND COALESCE(is_active, 1) = 1
+                  AND COALESCE(isactive, TRUE) = TRUE
                 ORDER BY player_name
             """, (f"%{player_name}%",))
 
