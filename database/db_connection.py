@@ -1,65 +1,73 @@
 
-import sqlite3
-from pathlib import Path
-
-# Get project root directory
-BASE_DIR = Path(__file__).resolve().parent.parent
-
-# Existing SQLite database path
-DB_PATH = BASE_DIR / "database" / "Player_Performance_tracker.db"
+import streamlit as st
+import psycopg2
+from psycopg2.extras import RealDictCursor
 
 
 def get_connection():
-    """Connect to existing SQLite database."""
+    """
+    Connect to Supabase PostgreSQL database.
+    Returns dictionary-like rows, similar to sqlite3.Row.
+    """
 
-    if not DB_PATH.exists():
-        raise FileNotFoundError(
-            f"Database not found at: {DB_PATH}"
+    try:
+        database_url = st.secrets["database"]["url"]
+
+        connection = psycopg2.connect(
+            database_url,
+            cursor_factory=RealDictCursor
         )
 
-    connection = sqlite3.connect(DB_PATH)
+        return connection
 
-    # Return rows as dictionary-like objects
-    connection.row_factory = sqlite3.Row
+    except Exception as e:
+        print(f"Database connection failed: {e}")
+        raise
 
-    return connection
 
 def initialize_database():
-    """Initialize the database connection."""
-    conn = get_connection()
-    conn.close()
-    print("Database initialized successfully.")
+    """Verify Supabase database connectivity."""
 
-'''
-    def test_connection():
+    conn = get_connection()
+
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT version()")
+            result = cursor.fetchone()
+
+            print("Supabase PostgreSQL initialized successfully.")
+            print(result["version"])
+
+    finally:
+        conn.close()
+
+
+def test_connection():
     """Test database connection and check players table."""
 
     connection = get_connection()
 
     try:
-        cursor = connection.cursor()
+        with connection.cursor() as cursor:
 
-        cursor.execute("""
-            SELECT name
-            FROM sqlite_master
-            WHERE type = 'table'
-            AND name = 'players'
-        """)
+            cursor.execute("""
+                SELECT table_name
+                FROM information_schema.tables
+                WHERE table_schema = 'public'
+                AND table_name = 'players'
+            """)
 
-        table = cursor.fetchone()
+            table = cursor.fetchone()
 
-        if table:
-            print("Database connected successfully!")
-            print("Players table found.")
-        else:
-            print("Database connected, but players table not found.")
+            if table:
+                print("Supabase connected successfully!")
+                print("Players table found.")
+            else:
+                print("Connected, but players table not found.")
 
     finally:
         connection.close()
 
 
 if __name__ == "__main__":
-    test_connection()    
-
-
-'''
+    test_connection()
