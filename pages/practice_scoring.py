@@ -16,7 +16,7 @@ def player_name(player_id, players):
 
 def make_delivery_label(delivery, index, previous_legal_balls):
     over_ball = (
-        f"{previous_legal_balls // 6 + 1}."
+        f"{previous_legal_balls // 6 + 1}." 
         f"{previous_legal_balls % 6 + 1}"
     )
     result = f"{delivery['batter_runs']} batter run(s)"
@@ -30,13 +30,31 @@ def make_delivery_label(delivery, index, previous_legal_balls):
     return f"Delivery {index + 1} | {over_ball} | {result}"
 
 
+
+import traceback
+
 try:
     sessions = scoring.get_practice_sessions()
-    players = scoring.get_players()
-    bowlers = scoring.get_bowlers()
-except Exception as exc:
-    st.error(f"Unable to load setup information: {exc}")
+
+except Exception:
+    st.error("Failed: get_practice_sessions()")
+    st.code(traceback.format_exc())
     st.stop()
+
+try:
+    players = scoring.get_players()
+except Exception:
+    st.error("Failed: get_players()")
+    st.code(traceback.format_exc())
+    st.stop()
+
+try:
+    bowlers = scoring.get_bowlers()
+except Exception:
+    st.error("Failed: get_bowlers()")
+    st.code(traceback.format_exc())
+    st.stop()
+
 
 if not sessions:
     st.warning("No practice sessions found. Create a practice session first.")
@@ -66,7 +84,7 @@ selected_session_id = st.selectbox(
 )
 
 try:
-    activity = scoring.get_activity_by_session(selected_session_id)
+    activity = scoring.get_activity_by_session(int(selected_session_id))
 except Exception as exc:
     st.error(f"Unable to load practice setup: {exc}")
     st.stop()
