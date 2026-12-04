@@ -2,55 +2,126 @@ from database.db_connection import get_connection
 
 
 def _rows_to_dicts(cursor):
+    rows = cursor.fetchall()
+
+    if not rows:
+        return []
+
+    # Handle dictionary-based cursor (RealDictCursor)
+    if isinstance(rows[0], dict):
+        return [dict(row) for row in rows]
+
+    # Handle standard tuple-based cursor
     columns = [col[0] for col in cursor.description]
-    return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    return [
+        dict(zip(columns, row))
+        for row in rows
+    ]
 
 
 def _row_to_dict(cursor):
+    """Fetch one row as a dictionary for either RealDictCursor or tuple cursors."""
     row = cursor.fetchone()
     if row is None:
         return None
+    if isinstance(row, dict):
+        return dict(row)
     columns = [col[0] for col in cursor.description]
     return dict(zip(columns, row))
 
 
+def _row_value(row, column_name, index=0):
+    """Read a value from either a dictionary row or a tuple row."""
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        return row[column_name]
+    return row[index]
+
+
 def _table_columns(conn, table_name):
+    """Return column names for a table in the public PostgreSQL schema."""
     cur = conn.cursor()
-    cur.execute(f"PRAGMA table_info({table_name})")
-    return {row[1] for row in cur.fetchall()}
+    cur.execute(
+        """
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = %s
+        """,
+        (table_name,),
+    )
+    rows = cur.fetchall()
+
+    columns = set()
+
+    for row in rows:
+        if isinstance(row, dict):
+            columns.add(row["column_name"])
+        else:
+            columns.add(row[0])
+
+    return columns
 
 
 def get_practice_sessions():
-    """Return existing practice sessions. Supports optional session_name."""
+    """Return existing practice sessions from Supabase PostgreSQL."""
+
     conn = get_connection()
+
     try:
         cols = _table_columns(conn, "practice_sessions")
-        name_expr = "session_name" if "session_name" in cols else (
-            "practice_type" if "practice_type" in cols else "CAST(session_id AS TEXT)"
+
+        name_expr = (
+            "session_name" if "session_name" in cols
+            else "practice_type" if "practice_type" in cols
+            else "CAST(session_id AS TEXT)"
         )
-        date_expr = "session_date" if "session_date" in cols else "''"
+
+        date_expr = (
+            "session_date"
+            if "session_date" in cols
+            else "NULL::date"
+        )
+
         cur = conn.cursor()
+
+        active_filter = "WHERE isactive IS TRUE" if "isactive" in cols else ""
+
         cur.execute(
-            f"""SELECT session_id,
-                       COALESCE({name_expr}, '') AS session_label,
-                       COALESCE({date_expr}, '') AS session_date
-                FROM practice_sessions
-                ORDER BY session_date DESC, session_id DESC"""
+            f"""
+            SELECT
+                session_id,
+                COALESCE(({name_expr})::text, '') AS session_label,
+                {date_expr} AS session_date
+            FROM public.practice_sessions
+            {active_filter}
+            ORDER BY session_date DESC NULLS LAST,
+                     session_id DESC
+            """
         )
+
         return _rows_to_dicts(cur)
+
     finally:
         conn.close()
 
 
 def get_players():
-    """Return active players; tolerate older player tables without is_active."""
+    """Return active players; tolerate older player tables without isactive."""
     conn = get_connection()
     try:
         cols = _table_columns(conn, "players")
-        where = "WHERE COALESCE(is_active, 1) = 1" if "is_active" in cols else ""
+        where = "WHERE COALESCE(isactive, TRUE) IS TRUE" if "isactive" in cols else ""
         cur = conn.cursor()
         cur.execute(
-            f"SELECT player_id, player_name FROM players {where} ORDER BY player_name"
+            f"""
+            SELECT player_id, player_name
+            FROM public.players
+            {where}
+            ORDER BY player_name
+            """
         )
         return _rows_to_dicts(cur)
     finally:
@@ -63,16 +134,21 @@ def get_bowlers():
     try:
         cols = _table_columns(conn, "players")
         filters = []
-        if "is_active" in cols:
-            filters.append("COALESCE(is_active, 1) = 1")
+        if "isactive" in cols:
+            filters.append("COALESCE(isactive, TRUE) IS TRUE")
         if "is_bowler_active" in cols:
-            filters.append("COALESCE(is_bowler_active, 1) = 1")
+            filters.append("COALESCE(is_bowler_active, TRUE) IS TRUE")
         if "bowling_style" in cols:
             filters.append("TRIM(COALESCE(bowling_style, '')) <> ''")
         where = ("WHERE " + " AND ".join(filters)) if filters else ""
         cur = conn.cursor()
         cur.execute(
-            f"SELECT player_id, player_name FROM players {where} ORDER BY player_name"
+            f"""
+            SELECT player_id, player_name
+            FROM public.players
+            {where}
+            ORDER BY player_name
+            """
         )
         return _rows_to_dicts(cur)
     finally:
@@ -84,9 +160,11 @@ def get_activity_by_session(session_id):
     try:
         cur = conn.cursor()
         cur.execute(
-            """SELECT activity_id, session_id, batter_id, bowler_id
-               FROM practice_scoring_activities
-               WHERE session_id = ? AND is_active = 1""",
+            """
+            SELECT activity_id, session_id, batter_id, bowler_id
+            FROM public.practice_scoring_activities
+            WHERE session_id = %s AND isactive IS TRUE
+            """,
             (session_id,),
         )
         return _row_to_dict(cur)
@@ -94,24 +172,43 @@ def get_activity_by_session(session_id):
         conn.close()
 
 
+
 def create_activity(session_id, batter_id, bowler_id):
     """Create one batter/bowler scoring activity for the selected practice session."""
+
     conn = get_connection()
+
     try:
         cur = conn.cursor()
+
         cur.execute(
-            """INSERT INTO practice_scoring_activities
-               (session_id, batter_id, bowler_id)
-               VALUES (?, ?, ?)""",
+            """
+            INSERT INTO public.practice_scoring_activities
+                (session_id, batter_id, bowler_id)
+            VALUES (%s, %s, %s)
+            RETURNING activity_id
+            """,
             (session_id, batter_id, bowler_id),
         )
+
+        row = cur.fetchone()
+
+        if not row:
+            raise Exception("Failed to retrieve activity_id")
+
+        activity_id = _row_value(row, "activity_id")
+
         conn.commit()
-        return cur.lastrowid
+
+        return activity_id
+
     except Exception:
         conn.rollback()
         raise
+
     finally:
         conn.close()
+
 
 
 def update_activity_players(activity_id, batter_id, bowler_id):
@@ -120,16 +217,25 @@ def update_activity_players(activity_id, batter_id, bowler_id):
     try:
         cur = conn.cursor()
         cur.execute(
-            """SELECT COUNT(*) FROM practice_deliveries
-               WHERE activity_id = ? AND is_active = 1""",
+            """
+            SELECT COUNT(*)
+            FROM public.practice_deliveries
+            WHERE activity_id = %s AND isactive IS TRUE
+            """,
             (activity_id,),
         )
-        if cur.fetchone()[0] > 0:
+        count_row = cur.fetchone()
+        delivery_count = int(_row_value(count_row, "count") or 0)
+        if delivery_count > 0:
+            conn.commit()
             return False
+
         cur.execute(
-            """UPDATE practice_scoring_activities
-               SET batter_id = ?, bowler_id = ?
-               WHERE activity_id = ? AND is_active = 1""",
+            """
+            UPDATE public.practice_scoring_activities
+            SET batter_id = %s, bowler_id = %s
+            WHERE activity_id = %s AND isactive IS TRUE
+            """,
             (batter_id, bowler_id, activity_id),
         )
         conn.commit()
@@ -145,17 +251,30 @@ def _normalise_delivery(data):
     d = dict(data)
     d["batter_runs"] = int(d.get("batter_runs") or 0)
     d["extra_runs"] = int(d.get("extra_runs") or 0)
-    d["extra_type"] = (d.get("extra_type") or "NONE").upper()
+    d["extra_type"] = (d.get("extra_type") or "NONE").strip().upper()
+
+    allowed_extra_types = {"NONE", "WIDE", "NO_BALL", "BYE", "LEG_BYE"}
+    if d["extra_type"] not in allowed_extra_types:
+        raise ValueError(f"Unsupported extra type: {d['extra_type']}")
+
+    if d["batter_runs"] < 0 or d["extra_runs"] < 0:
+        raise ValueError("Batter runs and extra runs cannot be negative.")
+
     if d["extra_type"] in ("WIDE", "NO_BALL") and d["extra_runs"] < 1:
         raise ValueError("Wide and No Ball must include at least 1 extra run.")
     if d["extra_type"] in ("BYE", "LEG_BYE") and d["batter_runs"] != 0:
         raise ValueError("For Bye/Leg Bye, batter runs must be 0.")
     if d["extra_type"] == "WIDE" and d["batter_runs"] != 0:
-        raise ValueError("A Wide cannot be recorded as batter runs.")
+        raise ValueError(
+            "For a Wide, set Batter Runs to 0 and enter the complete wide total "
+            "(including the 1-run penalty) in Extra Runs."
+        )
     if d["extra_type"] == "NONE":
         d["extra_runs"] = 0
     if d["extra_type"] in ("BYE", "LEG_BYE"):
         d["extra_runs"] = max(0, d["extra_runs"])
+
+    # These two columns are INTEGER in the current Supabase schema.
     d["is_wicket"] = 1 if d.get("is_wicket") else 0
     d["wicket_type"] = d.get("wicket_type") if d["is_wicket"] else None
     d["is_legal_ball"] = 0 if d["extra_type"] in ("WIDE", "NO_BALL") else 1
@@ -166,24 +285,33 @@ DELIVERY_COLUMNS = [
     "batter_runs", "extra_type", "extra_runs", "is_wicket", "wicket_type",
     "is_legal_ball", "shot_type", "footwork", "timing", "contact_quality",
     "delivery_type", "line", "length", "variation", "bowling_accuracy",
-    "speed", "comments"
+    "speed", "comments",
 ]
 
 
 def add_delivery(activity_id, data):
     d = _normalise_delivery(data)
     values = [d.get(col) for col in DELIVERY_COLUMNS]
+    columns_sql = ", ".join(DELIVERY_COLUMNS)
+    placeholders = ", ".join(["%s"] * len(DELIVERY_COLUMNS))
     conn = get_connection()
     try:
         cur = conn.cursor()
         cur.execute(
-            f"""INSERT INTO practice_deliveries
-                (activity_id, {", ".join(DELIVERY_COLUMNS)})
-                VALUES (?, {", ".join(["?"] * len(DELIVERY_COLUMNS))})""",
+            f"""
+            INSERT INTO public.practice_deliveries
+                (activity_id, {columns_sql})
+            VALUES (%s, {placeholders})
+            RETURNING delivery_id
+            """,
             [activity_id] + values,
         )
+        row = cur.fetchone()
+        if not row:
+            raise RuntimeError("Delivery was inserted but no delivery_id was returned.")
+        delivery_id = _row_value(row, "delivery_id")
         conn.commit()
-        return cur.lastrowid
+        return delivery_id
     except Exception:
         conn.rollback()
         raise
@@ -193,15 +321,17 @@ def add_delivery(activity_id, data):
 
 def update_delivery(delivery_id, data):
     d = _normalise_delivery(data)
-    assignments = ", ".join(f"{col} = ?" for col in DELIVERY_COLUMNS)
+    assignments = ", ".join(f"{col} = %s" for col in DELIVERY_COLUMNS)
     values = [d.get(col) for col in DELIVERY_COLUMNS]
     conn = get_connection()
     try:
         cur = conn.cursor()
         cur.execute(
-            f"""UPDATE practice_deliveries
-                SET {assignments}, updated_at = CURRENT_TIMESTAMP
-                WHERE delivery_id = ? AND is_active = 1""",
+            f"""
+            UPDATE public.practice_deliveries
+            SET {assignments}, updated_at = CURRENT_TIMESTAMP
+            WHERE delivery_id = %s AND isactive IS TRUE
+            """,
             values + [delivery_id],
         )
         conn.commit()
@@ -219,9 +349,11 @@ def delete_delivery(delivery_id):
     try:
         cur = conn.cursor()
         cur.execute(
-            """UPDATE practice_deliveries
-               SET is_active = 0, updated_at = CURRENT_TIMESTAMP
-               WHERE delivery_id = ? AND is_active = 1""",
+            """
+            UPDATE public.practice_deliveries
+            SET isactive = FALSE, updated_at = CURRENT_TIMESTAMP
+            WHERE delivery_id = %s AND isactive IS TRUE
+            """,
             (delivery_id,),
         )
         conn.commit()
@@ -238,14 +370,16 @@ def get_deliveries(activity_id):
     try:
         cur = conn.cursor()
         cur.execute(
-            """SELECT delivery_id, batter_runs, extra_type, extra_runs,
-                      is_wicket, wicket_type, is_legal_ball,
-                      shot_type, footwork, timing, contact_quality,
-                      delivery_type, line, length, variation,
-                      bowling_accuracy, speed, comments, created_at
-               FROM practice_deliveries
-               WHERE activity_id = ? AND is_active = 1
-               ORDER BY delivery_id""",
+            """
+            SELECT delivery_id, batter_runs, extra_type, extra_runs,
+                   is_wicket, wicket_type, is_legal_ball,
+                   shot_type, footwork, timing, contact_quality,
+                   delivery_type, line, length, variation,
+                   bowling_accuracy, speed, comments, created_at
+            FROM public.practice_deliveries
+            WHERE activity_id = %s AND isactive IS TRUE
+            ORDER BY delivery_id
+            """,
             (activity_id,),
         )
         return _rows_to_dicts(cur)
@@ -276,7 +410,7 @@ def get_scorecard(activity_id):
 
         if et != "WIDE":
             balls_faced += 1
-        if d["is_legal_ball"]:
+        if bool(d["is_legal_ball"]):
             legal_balls += 1
 
         if et in ("WIDE", "NO_BALL"):
@@ -298,7 +432,7 @@ def get_scorecard(activity_id):
         elif br == 6:
             sixes += 1
 
-        if d["is_wicket"]:
+        if bool(d["is_wicket"]):
             wickets += 1
             if d["wicket_type"] in BOWLER_WICKET_TYPES:
                 bowler_wickets += 1
@@ -334,13 +468,15 @@ def get_activity_summary(activity_id):
     try:
         cur = conn.cursor()
         cur.execute(
-            """SELECT a.activity_id, a.session_id,
-                      a.batter_id, b.player_name AS batter_name,
-                      a.bowler_id, w.player_name AS bowler_name
-               FROM practice_scoring_activities a
-               JOIN players b ON b.player_id = a.batter_id
-               JOIN players w ON w.player_id = a.bowler_id
-               WHERE a.activity_id = ? AND a.is_active = 1""",
+            """
+            SELECT a.activity_id, a.session_id,
+                   a.batter_id, b.player_name AS batter_name,
+                   a.bowler_id, w.player_name AS bowler_name
+            FROM public.practice_scoring_activities a
+            JOIN public.players b ON b.player_id = a.batter_id
+            JOIN public.players w ON w.player_id = a.bowler_id
+            WHERE a.activity_id = %s AND a.isactive IS TRUE
+            """,
             (activity_id,),
         )
         return _row_to_dict(cur)
