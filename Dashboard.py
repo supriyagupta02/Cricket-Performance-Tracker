@@ -15,7 +15,7 @@ st.set_page_config(
 )
 
 dashboard = st.Page(
-    "dashboard.py",
+    "git.py",
     title="Dashboard",
     icon="🏠",
     default=True
@@ -255,7 +255,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Keep database verification visible and non-blocking if Supabase is down.
+# Keep database verification visible and non-blocking if Supabase is down.git branch
 try:
     initialize_database()
     dashboard = load_dashboard_data()
