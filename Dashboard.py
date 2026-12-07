@@ -15,7 +15,7 @@ st.set_page_config(
 )
 
 dashboard = st.Page(
-    "git.py",
+    "dashboard.py",
     title="Dashboard",
     icon="🏠",
     default=True
